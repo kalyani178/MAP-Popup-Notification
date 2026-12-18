@@ -22,7 +22,6 @@ RECIPIENTS = [
 ]
 SERVICE_ACCOUNT_INFO = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
 
-# Read-only access is sufficient: this workflow does not edit the Google Sheet.
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 credentials = Credentials.from_service_account_info(
     SERVICE_ACCOUNT_INFO, scopes=SCOPES
@@ -109,7 +108,7 @@ with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
     server.login(SENDER, PASSWORD)
     for recipient in RECIPIENTS:
         message = EmailMessage()
-        message["Subject"] = f"MAP Daily Action Item Deadline Reminder - {date_label}"
+        message["Subject"] = f"MAP Daily Action Item Deadline Reminder - DYP Akurdi - {date_label}"
         message["From"] = SENDER
         message["To"] = recipient
         message.set_content(
