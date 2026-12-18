@@ -2,7 +2,7 @@ name: MAP Daily Deadline Reminder
 
 on:
   schedule:
-    - cron: "30 0 * * *" # 6:00 AM Asia/Kolkata
+    - cron: "30 2 * * *" # 8:00 AM Asia/Kolkata
   workflow_dispatch:
 
 jobs:
