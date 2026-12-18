@@ -1,10 +1,8 @@
 
-
 import streamlit as st
 import gspread
 import pandas as pd
 import smtplib
-import html
 from email.message import EmailMessage
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -24,6 +22,7 @@ st.title("📋 MAP Action Item Tracker")
 # Refresh every 30 seconds
 st_autorefresh(interval=30000, key="auto_refresh")
 
+
 # ---------------- GOOGLE SHEET CONNECTION ----------------
 
 @st.cache_resource
@@ -40,8 +39,11 @@ def connect_google_sheet():
     return gspread.authorize(credentials)
 
 
+# ---------------- LOAD ACTION ITEMS ----------------
+
 @st.cache_data(ttl=25)
 def load_action_items():
+
     client = connect_google_sheet()
 
     sheet_id = st.secrets["GOOGLE_SHEET_ID"]
@@ -53,27 +55,54 @@ def load_action_items():
     if not data:
         return pd.DataFrame()
 
-    headers = [h.strip() for h in data[0]]
+    # Find the actual header row containing Action Item
+    header_index = None
 
-    # Keep column names unique and ignore blank columns
+    for i, row in enumerate(data):
+        normalized_row = [
+            str(cell).strip().replace("\u00a0", " ")
+            for cell in row
+        ]
+
+        if "Action Item" in normalized_row:
+            header_index = i
+            break
+
+    if header_index is None:
+        raise ValueError(
+            "Action Item column not found. "
+            "Please check the first worksheet and its headings."
+        )
+
+    # Read headings from the identified row
+    headers = [
+        str(h).strip().replace("\u00a0", " ")
+        for h in data[header_index]
+    ]
+
+    # Ignore blank columns
     valid_columns = [
         (i, h) for i, h in enumerate(headers) if h
     ]
 
     records = []
 
-    for row in data[1:]:
+    # Read records after the header row
+    for row in data[header_index + 1:]:
+
         record = {
-            header: row[i] if i < len(row) else ""
+            header: row[i].strip() if i < len(row) else ""
             for i, header in valid_columns
         }
+
         records.append(record)
 
     df = pd.DataFrame(records)
 
     if "Action Item" not in df.columns:
-        raise ValueError("Action Item column not found in Google Sheet.")
+        raise ValueError("Action Item column not found.")
 
+    # Remove blank action items
     df = df[
         df["Action Item"].astype(str).str.strip() != ""
     ].reset_index(drop=True)
@@ -84,17 +113,24 @@ def load_action_items():
 # ---------------- EMAIL HISTORY ----------------
 
 def save_email_history(action_item, recipient, status):
+
     client = connect_google_sheet()
-    spreadsheet = client.open_by_key(st.secrets["GOOGLE_SHEET_ID"])
+
+    spreadsheet = client.open_by_key(
+        st.secrets["GOOGLE_SHEET_ID"]
+    )
 
     try:
         history_sheet = spreadsheet.worksheet("Email History")
+
     except gspread.WorksheetNotFound:
+
         history_sheet = spreadsheet.add_worksheet(
             title="Email History",
             rows=1000,
             cols=4
         )
+
         history_sheet.append_row([
             "Timestamp",
             "Action Item",
@@ -116,7 +152,8 @@ def save_email_history(action_item, recipient, status):
 
 # ---------------- SEND EMAIL ----------------
 
-def send_action_item_email(row, recipient, app_url):
+def send_action_item_email(row, recipient, app_url, selected_index):
+
     sender = st.secrets["EMAIL_ADDRESS"]
     password = st.secrets["EMAIL_PASSWORD"]
 
@@ -127,11 +164,18 @@ def send_action_item_email(row, recipient, app_url):
         for column, value in row.items()
     )
 
-    # Link opens the app with this action item selected
-    link = f"{app_url.rstrip('/')}/?action_index={st.session_state.selected_index}"
+    # Link opens the selected action item
+    link = (
+        f"{app_url.rstrip('/')}/"
+        f"?action_index={selected_index}"
+    )
 
     message = EmailMessage()
-    message["Subject"] = f"MAP Action Item Update: {action_item}"
+
+    message["Subject"] = (
+        f"MAP Action Item Update: {action_item}"
+    )
+
     message["From"] = sender
     message["To"] = recipient
 
@@ -143,6 +187,7 @@ Please find the Action Item details below:
 {details}
 
 Open the MAP Action Item Tracker to view this item:
+
 {link}
 
 Regards,
@@ -151,6 +196,7 @@ MAP Action Item Tracker
     )
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+
         server.login(sender, password)
         server.send_message(message)
 
@@ -158,6 +204,7 @@ MAP Action Item Tracker
 # ---------------- LOAD DATA ----------------
 
 try:
+
     df = load_action_items()
 
     if df.empty:
@@ -166,8 +213,13 @@ try:
 
     st.success("Google Sheet Connected Successfully!")
 
-    st.subheader("Action Items")
-    st.dataframe(df, use_container_width=True)
+    st.subheader("DYP Residency – Pending Issues & Action Points")
+
+    st.dataframe(
+        df,
+        use_container_width=True,
+        hide_index=True
+    )
 
     # ---------------- SELECT ACTION ITEM ----------------
 
@@ -176,11 +228,16 @@ try:
     def format_item(index):
         return str(df.iloc[index]["Action Item"])
 
-    query_index = st.query_params.get("action_index", "")
+    query_index = st.query_params.get(
+        "action_index", ""
+    )
 
     default_index = 0
+
     if str(query_index).isdigit():
+
         requested_index = int(query_index)
+
         if requested_index in options:
             default_index = requested_index
 
@@ -199,12 +256,19 @@ try:
     @st.dialog("Action Item Details")
     def show_details():
 
-        st.subheader(str(selected_row.get("Action Item", "")))
+        st.subheader(
+            str(selected_row.get("Action Item", ""))
+        )
 
         for column, value in selected_row.items():
-            st.write(f"**{column}:** {value if value else 'Not Available'}")
+
+            st.write(
+                f"**{column}:** "
+                f"{value if value else 'Not Available'}"
+            )
 
         st.divider()
+
         st.subheader("Send Details Through Email")
 
         recipient = st.text_input(
@@ -213,15 +277,20 @@ try:
         )
 
         if st.button("Send Email", type="primary"):
+
             if not recipient or "@" not in recipient:
+
                 st.error("Please enter a valid email address.")
 
             else:
+
                 try:
+
                     send_action_item_email(
                         selected_row,
                         recipient,
-                        st.secrets["APP_URL"]
+                        st.secrets["APP_URL"],
+                        selected_index
                     )
 
                     save_email_history(
@@ -233,9 +302,12 @@ try:
                     st.success("Email sent successfully!")
 
                 except Exception as error:
-                    st.error(f"Email sending failed: {error}")
 
-    # Open popup automatically when email link has action_index
+                    st.error(
+                        f"Email sending failed: {error}"
+                    )
+
+    # Open popup automatically from email link
     if query_index != "":
         show_details()
 
@@ -245,26 +317,41 @@ try:
     # ---------------- EMAIL HISTORY VIEW ----------------
 
     st.divider()
+
     st.subheader("Email Sending History")
 
     try:
+
         client = connect_google_sheet()
+
         spreadsheet = client.open_by_key(
             st.secrets["GOOGLE_SHEET_ID"]
         )
-        history_sheet = spreadsheet.worksheet("Email History")
+
+        history_sheet = spreadsheet.worksheet(
+            "Email History"
+        )
+
         history_data = history_sheet.get_all_records()
 
         if history_data:
+
             st.dataframe(
                 pd.DataFrame(history_data),
-                use_container_width=True
+                use_container_width=True,
+                hide_index=True
             )
+
         else:
+
             st.info("No emails sent yet.")
 
     except gspread.WorksheetNotFound:
-        st.info("Email History will appear after the first email is sent.")
+
+        st.info(
+            "Email History will appear after the first email is sent."
+        )
 
 except Exception as error:
+
     st.error(f"Application Error: {error}")
