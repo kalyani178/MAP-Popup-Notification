@@ -4,6 +4,7 @@ import smtplib
 from datetime import datetime
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
+from html import escape
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -21,13 +22,15 @@ RECIPIENTS = [
 ]
 SERVICE_ACCOUNT_INFO = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
 
-SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+# Read-only access is sufficient: this workflow does not edit the Google Sheet.
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 credentials = Credentials.from_service_account_info(
     SERVICE_ACCOUNT_INFO, scopes=SCOPES
 )
 client = gspread.authorize(credentials)
 spreadsheet = client.open_by_key(SHEET_ID)
 worksheet = spreadsheet.get_worksheet(0)
+
 
 def parse_deadline(value):
     value = str(value).strip()
@@ -42,6 +45,7 @@ def parse_deadline(value):
         except ValueError:
             pass
     return None
+
 
 rows = worksheet.get_all_values()
 header_index = next(
@@ -72,41 +76,17 @@ if not due_items:
     print(f"No action items are due today ({TODAY:%d-%m-%Y}). No email sent.")
     raise SystemExit(0)
 
-# Create/read a separate log so a rerun does not send the same daily reminder twice.
-try:
-    history = spreadsheet.worksheet("Automated Email History")
-except gspread.WorksheetNotFound:
-    history = spreadsheet.add_worksheet(
-        title="Automated Email History", rows=2000, cols=4
-    )
-    history.append_row(["Date", "Recipient", "Action Items Count", "Status"])
-
-existing = history.get_all_values()
-already_sent = set()
-for log_row in existing[1:]:
-    if len(log_row) >= 4 and log_row[3].strip().lower() == "sent":
-        already_sent.add((log_row[0].strip(), log_row[1].strip().lower()))
-
 date_label = TODAY.strftime("%d-%m-%Y")
-table_rows = []
-for item in due_items:
-    table_rows.append(
-        "<tr>" + "".join(
-            f"<td style='border:1px solid #ccc;padding:8px;'>{str(item.get(col, '') or 'Not Available')}</td>"
-            for col in headers if col and col in item
-        ) + "</tr>"
-    )
-
 display_columns = [col for col in headers if col and any(col in item for item in due_items)]
 header_html = "".join(
-    f"<th style='border:1px solid #ccc;padding:8px;background:#f2f2f2;'>{col}</th>"
+    f"<th style='border:1px solid #ccc;padding:8px;background:#f2f2f2;'>{escape(col)}</th>"
     for col in display_columns
 )
 body_rows = []
 for item in due_items:
     body_rows.append(
         "<tr>" + "".join(
-            f"<td style='border:1px solid #ccc;padding:8px;'>{str(item.get(col, '') or 'Not Available')}</td>"
+            f"<td style='border:1px solid #ccc;padding:8px;'>{escape(str(item.get(col, '') or 'Not Available'))}</td>"
             for col in display_columns
         ) + "</tr>"
     )
@@ -128,10 +108,6 @@ sent_count = 0
 with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
     server.login(SENDER, PASSWORD)
     for recipient in RECIPIENTS:
-        if (date_label, recipient.lower()) in already_sent:
-            print(f"Already sent today to {recipient}; skipping.")
-            continue
-
         message = EmailMessage()
         message["Subject"] = f"MAP Daily Action Item Deadline Reminder - {date_label}"
         message["From"] = SENDER
@@ -142,7 +118,7 @@ with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
         )
         message.add_alternative(html, subtype="html")
         server.send_message(message)
-        history.append_row([date_label, recipient, str(len(due_items)), "Sent"])
         sent_count += 1
+        print(f"Reminder email sent to {recipient}.")
 
 print(f"Reminder completed. Emails sent: {sent_count}. Due items: {len(due_items)}.")
