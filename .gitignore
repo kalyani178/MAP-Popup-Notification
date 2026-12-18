@@ -1,1 +1,5 @@
 
+
+.streamlit/secrets.toml
+*.json
+__pycache__/
