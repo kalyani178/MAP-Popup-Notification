@@ -1,8 +1,8 @@
 
 import json
 import os
-import smtplib
 import time
+import base64
 from datetime import datetime
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
@@ -10,18 +10,20 @@ from html import escape
 
 import gspread
 from google.oauth2.service_account import Credentials
+from google.oauth2.credentials import Credentials as GmailCredentials
+from google.auth.transport.requests import Request
+from googleapiclient.discovery import build
+
 
 IST = ZoneInfo("Asia/Kolkata")
 
-# Wait until exactly 8:00 AM IST before sending
+
+# Wait until 8:00 AM IST
 def wait_until_8_am():
     now = datetime.now(IST)
 
     target = now.replace(
-        hour=8,
-        minute=0,
-        second=0,
-        microsecond=0
+        hour=8, minute=0, second=0, microsecond=0
     )
 
     if now >= target:
@@ -29,7 +31,7 @@ def wait_until_8_am():
         return
 
     wait_seconds = (target - now).total_seconds()
-    print(f"Waiting until 8:00 AM IST. Remaining: {wait_seconds:.0f} seconds.")
+    print(f"Waiting until 8:00 AM IST: {wait_seconds:.0f} seconds.")
 
     while True:
         remaining = (target - datetime.now(IST)).total_seconds()
@@ -39,17 +41,16 @@ def wait_until_8_am():
 
         time.sleep(min(remaining, 30))
 
-    print("8:00 AM IST reached. Starting email delivery.")
+    print("8:00 AM IST reached.")
 
 
-# Wait before processing and sending reminders
 wait_until_8_am()
 
 TODAY = datetime.now(IST).date()
 
+# Environment variables
 SHEET_ID = os.environ["GOOGLE_SHEET_ID"]
 SENDER = os.environ["EMAIL_ADDRESS"]
-PASSWORD = os.environ["EMAIL_PASSWORD"]
 
 RECIPIENTS = [
     item.strip()
@@ -61,20 +62,51 @@ SERVICE_ACCOUNT_INFO = json.loads(
     os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]
 )
 
-SCOPES = [
+
+# Google Sheets connection
+SHEETS_SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets.readonly"
 ]
 
-credentials = Credentials.from_service_account_info(
+sheet_credentials = Credentials.from_service_account_info(
     SERVICE_ACCOUNT_INFO,
-    scopes=SCOPES
+    scopes=SHEETS_SCOPES
 )
 
-client = gspread.authorize(credentials)
+client = gspread.authorize(sheet_credentials)
+
 spreadsheet = client.open_by_key(SHEET_ID)
 worksheet = spreadsheet.get_worksheet(0)
 
+print("Google Sheet connected successfully.")
 
+
+# Gmail API OAuth 2.0 connection
+GMAIL_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.send"
+]
+
+gmail_credentials = GmailCredentials(
+    token=None,
+    refresh_token=os.environ["GMAIL_REFRESH_TOKEN"],
+    token_uri="https://oauth2.googleapis.com/token",
+    client_id=os.environ["GMAIL_CLIENT_ID"],
+    client_secret=os.environ["GMAIL_CLIENT_SECRET"],
+    scopes=GMAIL_SCOPES
+)
+
+gmail_credentials.refresh(Request())
+
+gmail_service = build(
+    "gmail",
+    "v1",
+    credentials=gmail_credentials
+)
+
+print("Gmail API connected successfully.")
+
+
+# Parse deadline dates
 def parse_deadline(value):
     value = str(value).strip()
 
@@ -82,9 +114,13 @@ def parse_deadline(value):
         return None
 
     for fmt in (
-        "%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d",
-        "%d-%m-%Y", "%m-%d-%Y",
-        "%d %b %Y", "%d %B %Y"
+        "%m/%d/%Y",
+        "%d/%m/%Y",
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+        "%m-%d-%Y",
+        "%d %b %Y",
+        "%d %B %Y"
     ):
         try:
             return datetime.strptime(value, fmt).date()
@@ -94,6 +130,7 @@ def parse_deadline(value):
     return None
 
 
+# Read Google Sheet records
 rows = worksheet.get_all_values()
 
 header_index = next(
@@ -104,12 +141,12 @@ header_index = next(
             for cell in row
         ]
     ),
-    None,
+    None
 )
 
 if header_index is None:
     raise ValueError(
-        "Could not find the 'Action Item' header row in the Google Sheet."
+        "Could not find the 'Action Item' header row."
     )
 
 headers = [
@@ -117,30 +154,45 @@ headers = [
     for cell in rows[header_index]
 ]
 
-columns = [(i, name) for i, name in enumerate(headers) if name]
+columns = [
+    (i, name)
+    for i, name in enumerate(headers)
+    if name
+]
 
 due_items = []
 
 for row in rows[header_index + 1:]:
+
     record = {
-        name: (row[i].strip() if i < len(row) else "")
+        name: row[i].strip() if i < len(row) else ""
         for i, name in columns
     }
 
     if not record.get("Action Item", "").strip():
         continue
 
-    if parse_deadline(record.get("Deadline Date", "")) == TODAY:
+    deadline = parse_deadline(
+        record.get("Deadline Date", "")
+    )
+
+    if deadline == TODAY:
         due_items.append(record)
 
 
+print(f"Today's due action items: {len(due_items)}")
+
+
+# Stop if no deadlines are due today
 if not due_items:
     print(
-        f"No action items are due today ({TODAY:%d-%m-%Y}). No email sent."
+        f"No action items due today ({TODAY:%d-%m-%Y}). "
+        "No email sent."
     )
     raise SystemExit(0)
 
 
+# Prepare email content
 date_label = TODAY.strftime("%d-%m-%Y")
 
 display_columns = [
@@ -149,42 +201,71 @@ display_columns = [
 ]
 
 header_html = "".join(
-    f"<th style='border:1px solid #ccc;padding:8px;background:#f2f2f2;'>"
-    f"{escape(col)}</th>"
+    f"<th style='border:1px solid #ccc;padding:8px;"
+    f"background:#f2f2f2;'>{escape(col)}</th>"
     for col in display_columns
 )
 
 body_rows = []
 
 for item in due_items:
+
     body_rows.append(
         "<tr>" + "".join(
             f"<td style='border:1px solid #ccc;padding:8px;'>"
-            f"{escape(str(item.get(col, '') or 'Not Available'))}</td>"
+            f"{escape(str(item.get(col, '') or 'Not Available'))}"
+            f"</td>"
             for col in display_columns
         ) + "</tr>"
     )
 
+
 html = f"""
-<html><body>
+<html>
+<body style="font-family:Arial,sans-serif;">
+
 <p>Hello Team,</p>
-<p>Please find below the MAP Action Items with a deadline of
-<b>{date_label}</b>.</p>
-<p><b>Total due action items: {len(due_items)}</b></p>
-<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px;">
-<thead><tr>{header_html}</tr></thead>
-<tbody>{''.join(body_rows)}</tbody>
+
+<p>
+Please find below the MAP Action Items with a deadline of
+<b>{date_label}</b>.
+</p>
+
+<p>
+<b>Total due action items: {len(due_items)}</b>
+</p>
+
+<table style="border-collapse:collapse;
+font-family:Arial,sans-serif;font-size:13px;">
+
+<thead>
+<tr>{header_html}</tr>
+</thead>
+
+<tbody>
+{''.join(body_rows)}
+</tbody>
+
 </table>
-<p>Regards,<br>MAP Action Item Reminder</p>
-</body></html>
+
+<p>
+Regards,<br>
+MAP Action Item Reminder<br>
+DYP Akurdi
+</p>
+
+</body>
+</html>
 """
 
+
+# Send emails through Gmail API
 sent_count = 0
+failed_count = 0
 
-with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-    server.login(SENDER, PASSWORD)
+for recipient in RECIPIENTS:
 
-    for recipient in RECIPIENTS:
+    try:
         message = EmailMessage()
 
         message["Subject"] = (
@@ -196,20 +277,51 @@ with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
         message["To"] = recipient
 
         message.set_content(
-            f"Hello Team,\n\nThere are {len(due_items)} MAP Action Items "
-            f"due today ({date_label}). "
-            "Please view this email in HTML format for the details.\n\n"
-            "Regards,\nMAP Action Item Reminder"
+            f"Hello Team,\n\n"
+            f"There are {len(due_items)} MAP Action Items "
+            f"due today ({date_label}).\n\n"
+            f"Please view this email in HTML format for details.\n\n"
+            f"Regards,\n"
+            f"MAP Action Item Reminder\n"
+            f"DYP Akurdi"
         )
 
-        message.add_alternative(html, subtype="html")
+        message.add_alternative(
+            html,
+            subtype="html"
+        )
 
-        server.send_message(message)
+        raw_message = base64.urlsafe_b64encode(
+            message.as_bytes()
+        ).decode()
+
+        gmail_service.users().messages().send(
+            userId="me",
+            body={"raw": raw_message}
+        ).execute()
 
         sent_count += 1
-        print(f"Reminder email sent to {recipient}.")
 
-print(
-    f"Reminder completed. Emails sent: {sent_count}. "
-    f"Due items: {len(due_items)}."
-)
+        print(f"Email successfully sent to {recipient}.")
+
+    except Exception as e:
+
+        failed_count += 1
+
+        print(
+            f"Failed to send email to {recipient}: {e}"
+        )
+
+
+print("--------------------------------")
+print("MAP Daily Deadline Reminder")
+print(f"Date: {date_label}")
+print(f"Total due items: {len(due_items)}")
+print(f"Emails sent: {sent_count}")
+print(f"Emails failed: {failed_count}")
+print("--------------------------------")
+
+if failed_count > 0:
+    raise RuntimeError(
+        f"{failed_count} email(s) failed to send."
+    )
