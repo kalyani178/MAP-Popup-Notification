@@ -1,7 +1,4 @@
 
-
-streamlit
 gspread
 google-auth
-pandas
-streamlit-autorefresh
+google-api-python-client
