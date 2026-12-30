@@ -18,12 +18,19 @@ from googleapiclient.discovery import build
 IST = ZoneInfo("Asia/Kolkata")
 
 
-# Wait until 8:00 AM IST
+# -----------------------------------------
+# WAIT UNTIL 8:00 AM IST
+# -----------------------------------------
+
 def wait_until_8_am():
+
     now = datetime.now(IST)
 
     target = now.replace(
-        hour=8, minute=0, second=0, microsecond=0
+        hour=8,
+        minute=0,
+        second=0,
+        microsecond=0
     )
 
     if now >= target:
@@ -31,10 +38,17 @@ def wait_until_8_am():
         return
 
     wait_seconds = (target - now).total_seconds()
-    print(f"Waiting until 8:00 AM IST: {wait_seconds:.0f} seconds.")
+
+    print(
+        f"Waiting until 8:00 AM IST: "
+        f"{wait_seconds:.0f} seconds."
+    )
 
     while True:
-        remaining = (target - datetime.now(IST)).total_seconds()
+
+        remaining = (
+            target - datetime.now(IST)
+        ).total_seconds()
 
         if remaining <= 0:
             break
@@ -48,9 +62,12 @@ wait_until_8_am()
 
 TODAY = datetime.now(IST).date()
 
-# Environment variables
+
+# -----------------------------------------
+# ENVIRONMENT VARIABLES
+# -----------------------------------------
+
 SHEET_ID = os.environ["GOOGLE_SHEET_ID"]
-SENDER = os.environ["EMAIL_ADDRESS"]
 
 RECIPIENTS = [
     item.strip()
@@ -58,12 +75,18 @@ RECIPIENTS = [
     if item.strip()
 ]
 
+if not RECIPIENTS:
+    raise ValueError("No recipient email addresses configured.")
+
 SERVICE_ACCOUNT_INFO = json.loads(
     os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]
 )
 
 
-# Google Sheets connection
+# -----------------------------------------
+# GOOGLE SHEETS CONNECTION
+# -----------------------------------------
+
 SHEETS_SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets.readonly"
 ]
@@ -76,12 +99,16 @@ sheet_credentials = Credentials.from_service_account_info(
 client = gspread.authorize(sheet_credentials)
 
 spreadsheet = client.open_by_key(SHEET_ID)
+
 worksheet = spreadsheet.get_worksheet(0)
 
 print("Google Sheet connected successfully.")
 
 
-# Gmail API OAuth 2.0 connection
+# -----------------------------------------
+# GMAIL API OAUTH 2.0 CONNECTION
+# -----------------------------------------
+
 GMAIL_SCOPES = [
     "https://www.googleapis.com/auth/gmail.send"
 ]
@@ -103,17 +130,29 @@ gmail_service = build(
     credentials=gmail_credentials
 )
 
+# Automatically identify authorized Gmail account
+profile = gmail_service.users().getProfile(
+    userId="me"
+).execute()
+
+SENDER = profile["emailAddress"]
+
 print("Gmail API connected successfully.")
+print(f"Authorized Gmail account: {SENDER}")
 
 
-# Parse deadline dates
+# -----------------------------------------
+# PARSE DEADLINE DATES
+# -----------------------------------------
+
 def parse_deadline(value):
+
     value = str(value).strip()
 
     if not value:
         return None
 
-    for fmt in (
+    formats = (
         "%m/%d/%Y",
         "%d/%m/%Y",
         "%Y-%m-%d",
@@ -121,16 +160,26 @@ def parse_deadline(value):
         "%m-%d-%Y",
         "%d %b %Y",
         "%d %B %Y"
-    ):
+    )
+
+    for fmt in formats:
+
         try:
-            return datetime.strptime(value, fmt).date()
+            return datetime.strptime(
+                value,
+                fmt
+            ).date()
+
         except ValueError:
             pass
 
     return None
 
 
-# Read Google Sheet records
+# -----------------------------------------
+# READ GOOGLE SHEET RECORDS
+# -----------------------------------------
+
 rows = worksheet.get_all_values()
 
 header_index = next(
@@ -145,9 +194,11 @@ header_index = next(
 )
 
 if header_index is None:
+
     raise ValueError(
         "Could not find the 'Action Item' header row."
     )
+
 
 headers = [
     str(cell).strip().replace("\u00a0", " ")
@@ -177,22 +228,33 @@ for row in rows[header_index + 1:]:
     )
 
     if deadline == TODAY:
+
         due_items.append(record)
 
 
-print(f"Today's due action items: {len(due_items)}")
+print(
+    f"Today's due action items: {len(due_items)}"
+)
 
 
-# Stop if no deadlines are due today
+# -----------------------------------------
+# STOP IF NO DEADLINES ARE DUE TODAY
+# -----------------------------------------
+
 if not due_items:
+
     print(
-        f"No action items due today ({TODAY:%d-%m-%Y}). "
-        "No email sent."
+        f"No action items due today "
+        f"({TODAY:%d-%m-%Y}). No email sent."
     )
+
     raise SystemExit(0)
 
 
-# Prepare email content
+# -----------------------------------------
+# PREPARE EMAIL CONTENT
+# -----------------------------------------
+
 date_label = TODAY.strftime("%d-%m-%Y")
 
 display_columns = [
@@ -201,8 +263,9 @@ display_columns = [
 ]
 
 header_html = "".join(
-    f"<th style='border:1px solid #ccc;padding:8px;"
-    f"background:#f2f2f2;'>{escape(col)}</th>"
+    f"<th style='border:1px solid #ccc;"
+    f"padding:8px;background:#f2f2f2;'>"
+    f"{escape(col)}</th>"
     for col in display_columns
 )
 
@@ -259,13 +322,17 @@ DYP Akurdi
 """
 
 
-# Send emails through Gmail API
+# -----------------------------------------
+# SEND EMAILS THROUGH GMAIL API
+# -----------------------------------------
+
 sent_count = 0
 failed_count = 0
 
 for recipient in RECIPIENTS:
 
     try:
+
         message = EmailMessage()
 
         message["Subject"] = (
@@ -302,7 +369,9 @@ for recipient in RECIPIENTS:
 
         sent_count += 1
 
-        print(f"Email successfully sent to {recipient}.")
+        print(
+            f"Email successfully sent to {recipient}."
+        )
 
     except Exception as e:
 
@@ -313,6 +382,10 @@ for recipient in RECIPIENTS:
         )
 
 
+# -----------------------------------------
+# FINAL REPORT
+# -----------------------------------------
+
 print("--------------------------------")
 print("MAP Daily Deadline Reminder")
 print(f"Date: {date_label}")
@@ -321,7 +394,9 @@ print(f"Emails sent: {sent_count}")
 print(f"Emails failed: {failed_count}")
 print("--------------------------------")
 
+
 if failed_count > 0:
+
     raise RuntimeError(
         f"{failed_count} email(s) failed to send."
     )
