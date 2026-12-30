@@ -69,6 +69,8 @@ TODAY = datetime.now(IST).date()
 
 SHEET_ID = os.environ["GOOGLE_SHEET_ID"]
 
+SENDER = os.environ["EMAIL_ADDRESS"]
+
 RECIPIENTS = [
     item.strip()
     for item in os.environ["RECIPIENT_EMAILS"].split(",")
@@ -130,15 +132,8 @@ gmail_service = build(
     credentials=gmail_credentials
 )
 
-# Automatically identify authorized Gmail account
-profile = gmail_service.users().getProfile(
-    userId="me"
-).execute()
-
-SENDER = profile["emailAddress"]
-
 print("Gmail API connected successfully.")
-print(f"Authorized Gmail account: {SENDER}")
+print(f"Sender email configured: {SENDER}")
 
 
 # -----------------------------------------
